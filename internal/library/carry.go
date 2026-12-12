@@ -851,7 +851,8 @@ func Put(b *Bundle) (*Result, error) {
 			}
 		}
 		l.Instructions = Instructions{Agents: slices.Sorted(slices.Values(orNone(b.Instructions.Agents))),
-			Sets: slices.Clone(b.Instructions.Sets), Active: b.Instructions.Active, Each: b.Instructions.Each}
+			Sets: slices.Clone(b.Instructions.Sets), Active: b.Instructions.Active, Each: b.Instructions.Each,
+			NoMemory: b.Instructions.NoMemory}
 		for i := range l.Instructions.Sets {
 			l.Instructions.Sets[i].Agents = slices.Clone(l.Instructions.Sets[i].Agents)
 		}
