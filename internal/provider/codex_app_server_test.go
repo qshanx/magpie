@@ -1547,6 +1547,101 @@ func TestCodexAppListNamedOftenEndsItOnce(t *testing.T) {
 	}
 }
 
+func TestCodexAppListRestoredDuringTurn(t *testing.T) {
+	for _, tc := range []struct {
+		name     string
+		inGap    bool
+		nextList string
+		route    bool
+		account  bool
+		want     []int
+	}{
+		{name: "restored", want: []int{60}},
+		{name: "restored before settling", inGap: true, want: []int{60}},
+		{name: "still changed", nextList: "b", want: []int{60, 61}},
+		{name: "route also changed", route: true, want: []int{60, 61}},
+		{name: "account also changed", account: true, want: []int{60, 61}},
+		{name: "automatic change after user pick", inGap: true, nextList: "c", want: []int{60, 61}},
+		{name: "route applied with new list", route: true, nextList: "b", want: []int{60, 61}},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			signIn(t)
+			s := stubCodexApp(t)
+			oldDesk, oldList, oldStart, oldAsked := CodexAppDesk, CodexAppDeskList, codexServerStart, codexAppAsked.Swap(0)
+			t.Cleanup(func() {
+				CodexAppDesk, CodexAppDeskList, codexServerStart = oldDesk, oldList, oldStart
+				codexAppAsked.Store(oldAsked)
+			})
+			now := time.Now()
+			starts := map[int]time.Time{60: now.Add(-time.Hour), 61: now.Add(2 * time.Second)}
+			codexServerStart = func(pid int) (time.Time, error) { return starts[pid], nil }
+			desk, list := now, "a"
+			CodexAppDesk = func() time.Time { return desk }
+			CodexAppDeskList = func() string { return list }
+			idle := func() (int, time.Time) { return 0, now.Add(-time.Hour) }
+			step := func() { codexAppStep(context.Background(), now, idle) }
+
+			// The app replaces 60 with 61 on list a.
+			s.running, s.next = []int{60}, 61
+			step()
+			if !slices.Equal(s.ended, []int{60}) {
+				t.Fatalf("first list: ended %v, want [60]", s.ended)
+			}
+			now = now.Add(time.Minute)
+			if !tc.inGap {
+				now = now.Add(codexAppDeskGap)
+			}
+			s.turnOpen = true
+			if tc.account {
+				codexAppAccountSwitched()
+				step()
+			}
+			if tc.route {
+				s.route = "another provider"
+				step()
+			}
+			if tc.inGap {
+				codexAppAsked.Store(now.UnixNano())
+			}
+			desk, list = now, "b"
+			now = now.Add(codexAppDeskSettle + time.Second)
+			step()
+			if !slices.Equal(s.ended, []int{60}) {
+				t.Fatalf("open turn: ended %v, want [60]", s.ended)
+			}
+			if tc.nextList == "c" {
+				now = now.Add(codexAppAskWindow + time.Minute)
+				desk, list = now, "c"
+				step()
+			} else if tc.nextList == "" {
+				now = now.Add(time.Minute)
+				if tc.inGap {
+					codexAppAsked.Store(now.UnixNano())
+				}
+				desk, list = now, "a"
+				step()
+			}
+			s.turnOpen = false
+			now = now.Add(time.Second)
+			step()
+			now = now.Add(codexAppDeskSettle)
+			step()
+			if !slices.Equal(s.ended, tc.want) {
+				t.Fatalf("after turn: ended %v, want %v", s.ended, tc.want)
+			}
+			if tc.route && tc.nextList == "b" {
+				starts[62] = now.Add(time.Second)
+				now = now.Add(codexAppDeskGap + time.Minute)
+				desk, list = now, "a"
+				step()
+				if !slices.Equal(s.ended, []int{60, 61, 62}) {
+					t.Fatalf("back to a after starting on b: ended %v, want [60 61 62]", s.ended)
+				}
+			}
+		})
+	}
+}
+
 // ashh on Discord: a provider added in magpie, or dragged to the top of
 // the Providers list, waited for the running Codex app's picker for up to
 // codexAppDeskGap, as magpie had ended its app-server for another naming

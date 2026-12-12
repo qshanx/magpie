@@ -381,6 +381,11 @@ func sameDir(a, b string) bool {
 	return err1 == nil && err2 == nil && ra == rb
 }
 
+type codexAppRestart struct {
+	tries    int
+	listOnly bool
+}
+
 // codexApp is what KeepCodexAppOnItsProvider knows.
 var codexApp struct {
 	sync.Mutex
@@ -389,9 +394,8 @@ var codexApp struct {
 	// out: whether the route last seen was magpie as Codex's provider for
 	// its used-up account (CodexAppRoute's out)
 	out bool
-	// stale: the app-servers started before Codex's provider last changed,
-	// each with how often it was ended
-	stale map[int]int
+	// stale: the app-servers waiting for a restart, by pid
+	stale map[int]codexAppRestart
 	// stuck: one of them outlived codexAppTries ends, or may not be ended
 	stuck bool
 	// switched: Codex's ChatGPT account changed since the app-servers were
@@ -718,10 +722,10 @@ func codexAppStep(ctx context.Context, now time.Time, busy func() (int, time.Tim
 		c.spent = c.spent || into
 		c.seen, c.route, c.out, c.switched, c.auto = true, route, out, false, false
 		c.changedAt = now
-		c.stale, c.stuck = map[int]int{}, false
+		c.stale, c.stuck = map[int]codexAppRestart{}, false
 		for _, p := range pids {
 			if !read[p] {
-				c.stale[p] = 0
+				c.stale[p] = codexAppRestart{}
 			}
 		}
 		if len(read) > 0 {
@@ -830,16 +834,18 @@ func codexAppStep(ctx context.Context, now time.Time, busy func() (int, time.Tim
 	var ended []int
 	c.Lock()
 	defer c.Unlock()
-	for p, tries := range c.stale {
-		if tries >= codexAppTries {
+	for p, restart := range c.stale {
+		if restart.tries >= codexAppTries {
 			c.stuck = true
 			continue
 		}
-		c.stale[p] = tries + 1
+		restart.tries++
+		c.stale[p] = restart
 		if err := endCodexAppServer(p); err != nil {
 			log.Printf("codex: restarting the Codex app's app-server %d on its provider: %v", p, err)
 			if errors.Is(err, proc.ErrDenied) {
-				c.stale[p], c.stuck = codexAppTries, true
+				restart.tries = codexAppTries
+				c.stale[p], c.stuck = restart, true
 			}
 			continue
 		}
@@ -896,24 +902,37 @@ func codexAppDeskStep(ctx context.Context, now time.Time, takeover bool, home st
 			held = now.Sub(at) < codexAppDeskSettle
 		}
 	}
+	var pids []int
+	if held {
+		// A turn may have held up a list already due. Check the latest
+		// list for those app-servers without scheduling any others.
+		for p, r := range c.stale {
+			if r.tries == 0 {
+				pids = append(pids, p)
+			}
+		}
+	}
 	ended, read := c.deskEnded, c.deskRead
 	c.Unlock()
-	if !fresh || held {
+	if !fresh || held && len(pids) == 0 {
 		return true
 	}
 	list := ""
 	if CodexAppDeskList != nil {
 		list = CodexAppDeskList()
 	}
-	lctx, cancel := context.WithTimeout(ctx, codexAppListWait)
-	pids, err := codexAppServersOn(lctx, home)
-	cancel()
-	if err != nil {
-		// unknown: taken up again at the next look
-		log.Printf("codex: listing the Codex app's app-servers: %v", err)
-		return false
+	if !held {
+		lctx, cancel := context.WithTimeout(ctx, codexAppListWait)
+		var err error
+		pids, err = codexAppServersOn(lctx, home)
+		cancel()
+		if err != nil {
+			// unknown: taken up again at the next look
+			log.Printf("codex: listing the Codex app's app-servers: %v", err)
+			return false
+		}
 	}
-	var before []int
+	var before, current []int
 	for _, p := range pids {
 		t, err := codexServerStart(p)
 		if err != nil || t.IsZero() || !t.Before(at) {
@@ -922,23 +941,33 @@ func codexAppDeskStep(ctx context.Context, now time.Time, takeover bool, home st
 		// started after the last end for a naming, on the list named
 		// then, which this naming names again
 		if list != "" && list == read && !t.Before(ended) {
+			current = append(current, p)
 			continue
 		}
 		before = append(before, p)
 	}
 	c.Lock()
 	defer c.Unlock()
+	for _, p := range current {
+		if r := c.stale[p]; r.listOnly && r.tries == 0 {
+			delete(c.stale, p)
+		}
+	}
+	c.deskNext = list
+	if held {
+		return true
+	}
 	c.desk = at
 	if len(before) == 0 {
 		return true
 	}
-	c.why, c.deskNext = codexAppDeskWhy, list
+	c.why = codexAppDeskWhy
 	if c.stale == nil {
-		c.stale = map[int]int{}
+		c.stale = map[int]codexAppRestart{}
 	}
 	for _, p := range before {
 		if _, ok := c.stale[p]; !ok {
-			c.stale[p] = 0
+			c.stale[p] = codexAppRestart{listOnly: true}
 		}
 	}
 	return true
