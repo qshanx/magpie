@@ -1549,16 +1549,20 @@ func TestCodexAppListNamedOftenEndsItOnce(t *testing.T) {
 
 func TestCodexAppListRestoredDuringTurn(t *testing.T) {
 	for _, tc := range []struct {
-		name  string
-		inGap bool
-		keepB bool
-		route bool
-		want  []int
+		name     string
+		inGap    bool
+		nextList string
+		route    bool
+		account  bool
+		want     []int
 	}{
 		{name: "restored", want: []int{60}},
 		{name: "restored before settling", inGap: true, want: []int{60}},
-		{name: "still changed", keepB: true, want: []int{60, 61}},
+		{name: "still changed", nextList: "b", want: []int{60, 61}},
 		{name: "route also changed", route: true, want: []int{60, 61}},
+		{name: "account also changed", account: true, want: []int{60, 61}},
+		{name: "automatic change after user pick", inGap: true, nextList: "c", want: []int{60, 61}},
+		{name: "route applied with new list", route: true, nextList: "b", want: []int{60, 61}},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			signIn(t)
@@ -1588,6 +1592,10 @@ func TestCodexAppListRestoredDuringTurn(t *testing.T) {
 				now = now.Add(codexAppDeskGap)
 			}
 			s.turnOpen = true
+			if tc.account {
+				codexAppAccountSwitched()
+				step()
+			}
 			if tc.route {
 				s.route = "another provider"
 				step()
@@ -1601,7 +1609,11 @@ func TestCodexAppListRestoredDuringTurn(t *testing.T) {
 			if !slices.Equal(s.ended, []int{60}) {
 				t.Fatalf("open turn: ended %v, want [60]", s.ended)
 			}
-			if !tc.keepB {
+			if tc.nextList == "c" {
+				now = now.Add(codexAppAskWindow + time.Minute)
+				desk, list = now, "c"
+				step()
+			} else if tc.nextList == "" {
 				now = now.Add(time.Minute)
 				if tc.inGap {
 					codexAppAsked.Store(now.UnixNano())
@@ -1616,6 +1628,15 @@ func TestCodexAppListRestoredDuringTurn(t *testing.T) {
 			step()
 			if !slices.Equal(s.ended, tc.want) {
 				t.Fatalf("after turn: ended %v, want %v", s.ended, tc.want)
+			}
+			if tc.route && tc.nextList == "b" {
+				starts[62] = now.Add(time.Second)
+				now = now.Add(codexAppDeskGap + time.Minute)
+				desk, list = now, "a"
+				step()
+				if !slices.Equal(s.ended, []int{60, 61, 62}) {
+					t.Fatalf("back to a after starting on b: ended %v, want [60 61 62]", s.ended)
+				}
 			}
 		})
 	}
