@@ -961,7 +961,7 @@ function pluginsRepo() {
   const pj = (name, version) => JSON.stringify({ name, version });
   const sha = {};
   sha.c1 = commit(1000, "Ann|123+ann@users.noreply.github.com", "zcode 0.1.1: reads the sign-in (#5)", { "packages/zcode/package.json": pj("@magpie-community/opencode-zcode-auth", "0.1.1"), "packages/zcode/index.js": "1" });
-  sha.c2 = commit(2000, "yetone|yetoneful@gmail.com", "catpaw 0.2.1: each pasted token gets its own identity (#7, bob on Discord)", { "packages/catpaw/package.json": pj("@magpie-community/opencode-catpaw-auth", "0.2.1") });
+  sha.c2 = commit(2000, "yetone|yetoneful@gmail.com", "catpaw 0.2.1: each pasted token gets its own identity (#7, bob on Discord)", { "skills/catpaw/SKILL.md": "setup", "packages/catpaw/package.json": pj("@magpie-community/opencode-catpaw-auth", "0.2.1") });
   sha.c3 = commit(3000, "Carl|carl@example.com", "registry: add a listing", { "registry.json": "[]" });
   sha.c3b = commit(3500, "Fay|fay@example.com", "docs: both READMEs", { "packages/zcode/README.md": "z", "packages/catpaw/README.md": "c" });
   sha.c4 = commit(4000, "Dee|456+dee@users.noreply.github.com", "zcode 0.1.2: a shared fix", { "packages/zcode/index.js": "2", "packages/catpaw/index.js": "2", "packages/zcode/package.json": pj("@magpie-community/opencode-zcode-auth", "0.1.2"), "packages/catpaw/package.json": pj("@magpie-community/opencode-catpaw-auth", "0.2.2") });
@@ -974,7 +974,7 @@ function pluginsRepo() {
     run(["commit", "-q", "--allow-empty", "-m", `dist: ${c.slice(0, 7)}`], { GIT_AUTHOR_NAME: "github-actions[bot]", GIT_AUTHOR_EMAIL: "41898282+github-actions[bot]@users.noreply.github.com", GIT_COMMITTER_NAME: "github-actions[bot]", GIT_COMMITTER_EMAIL: "41898282+github-actions[bot]@users.noreply.github.com", GIT_AUTHOR_DATE: date, GIT_COMMITTER_DATE: date });
   }
   run(["checkout", "-q", "-f", "main"]);
-  return { dir, sha };
+  return { dir, sha, commit };
 }
 
 test("a plugin's commit is credited in the first published version made from it or after", async () => {
@@ -1090,4 +1090,27 @@ test("a commit author's own address is the GitHub account GitHub names for it, a
     const gone = async () => ({ ok: true, json: async () => ({ data: { repository: { c0: null } } }) });
     assert.deepEqual((await commitLogins(ruShi, { fetchImpl: gone, tok: "t" })).asked, {});
   } finally { process.stderr.write = err; }
+});
+
+test("Skills ship from main and reach the wall, cards and replay without an npm release", async () => {
+  const { pluginCommits } = await import("./credits-cli.mjs");
+  const { dir, commit } = pluginsRepo();
+  try {
+    const who = "Ali|789+ali@users.noreply.github.com";
+    commit(6000, who, "not a Skill", { "skills/README.md": "index", "skills/setup/examples/SKILL.md": "example" });
+    commit(7000, who, "setup: check visible models (#42)\n\nCo-authored-by: Zoe <987+zoe@users.noreply.github.com>", { "skills/setup/SKILL.md": "check" });
+    const sha = commit(8000, who, "setup: check again", { "skills/setup/SKILL.md": "again" });
+    const got = await pluginCommits(join(dir, ".git"), { versions: async (name) => name.includes("catpaw") ? [{ v: "0.2.1", t: 2100 }] : [], dist: async () => ({ packages: {} }) });
+    assert.equal(got.commits.length, 3);
+    assert.equal(got.commits[0].v, "catpaw@0.2.1");
+    const people = wall(got.commits.slice(1), { times: got.times });
+    assert.deepEqual(people.map((p) => p.github).sort(), ["ali", "zoe"]);
+    const html = renderWall({ people }, "zh");
+    assert.ok(html.includes("https://github.com/magpie-community/plugins/pull/42"));
+    assert.ok(html.includes("https://github.com/magpie-community/plugins/commit/" + sha));
+    assert.ok(cards(people, got.times).every((c) => c.since.t === 7000 && c.lines.some((l) => l.v === "Skill setup")));
+    assert.deepEqual(replay(people, [{ v: "1.0", t: 9000 }], got.times).e, [[0, 0, 1]]);
+  } finally {
+    rmSync(dir, { recursive: true, force: true });
+  }
 });

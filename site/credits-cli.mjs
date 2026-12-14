@@ -152,6 +152,14 @@ export async function pluginCommits(gitDir, { fetchImpl = globalThis.fetch, vers
     for (const f of files) { const m = f.match(/^packages\/([^/]+)\//); if (m) ds.add(m[1]); }
     dirs.set(sha, ds);
   }
+  // Skills install straight from main. Only their entry files ship as
+  // Skills, not the catalog README or nested examples.
+  const skills = new Map();
+  for (const r of git(["log", "--format=%x1e%H", "--name-only", "--no-renames", "--diff-filter=AM", "main", "--", ":(glob)skills/*/SKILL.md"]).split("\x1e")) {
+    const [sha, file] = r.trim().split(/\n+/);
+    const m = file?.match(/^skills\/([a-z0-9][a-z0-9-]*)\/SKILL\.md$/);
+    if (m) skills.set(sha, m[1]);
+  }
   // each folder's package name, from its package.json on main
   const names = {};
   for (const d of git(["ls-tree", "--name-only", "main", "packages/"]).split("\n").map((l) => l.replace(/^packages\//, "")).filter(Boolean)) {
@@ -205,7 +213,16 @@ export async function pluginCommits(gitDir, { fetchImpl = globalThis.fetch, vers
       const x = (rel[d] || []).find((r) => r.at >= i);
       if (x) hits.push({ d, x });
     }
-    if (!hits.length) return;
+    // Keep one credit per commit, preferring a released package on mixed changes.
+    if (!hits.length) {
+      const skill = skills.get(c.sha);
+      if (!skill) return;
+      const pr = c.subject.match(/\(#(\d+)\)$/);
+      const v = `skill:${skill}@${c.sha}${pr ? "#" + pr[1] : ""}`;
+      times[v] = c.time;
+      out.push({ ...c, repo: PLUGINS, v });
+      return;
+    }
     const named = (c.subject.match(/^([\w.-]+)[\s:]/) || [])[1];
     const pick = hits.find((h) => named && h.d.toLowerCase() === named.toLowerCase()) || hits.sort((a, b) => a.x.t - b.x.t || (a.d < b.d ? -1 : 1))[0];
     if (onNpm[pick.d]) plugins[pick.d] = onNpm[pick.d];

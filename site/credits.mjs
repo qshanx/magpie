@@ -572,10 +572,17 @@ export function pluginRelease(v) {
   const m = String(v).match(/^([A-Za-z0-9][\w.-]*)@(\d[\w.+-]*)$/);
   return m ? { p: m[1], v: m[2] } : null;
 }
+const SKILL = /^skill:([a-z0-9][a-z0-9-]*)@([a-f0-9]{40})(?:#(\d+))?$/;
 const NPM_NAME = /^(?:@[a-z0-9][\w.-]*\/)?[a-z0-9][\w.-]*$/;
 // what a release's mark shows and links to: magpie's release page, or the
 // plugin's version on npm (plugins: folder → npm package, contributors.json's)
 function mark(v, plugins = {}) {
+  const skill = SKILL.exec(v);
+  if (skill) {
+    const [, name, sha, pr] = skill;
+    const path = pr ? `pull/${pr}` : `commit/${sha}`;
+    return { href: `https://github.com/${PLUGINS}/${path}`, text: `Skill ${name}` };
+  }
   const pr = pluginRelease(v);
   if (!pr) return { href: RELEASE(v), text: `v${v}` };
   const npm = Object.hasOwn(plugins, pr.p) && NPM_NAME.test(plugins[pr.p]) ? plugins[pr.p] : "";
@@ -920,7 +927,7 @@ export function replay(people, tags, times) {
   people.forEach((p, i) => {
     const mine = new Set();
     for (const r of p.releases || []) {
-      const vi = at.has(r.v) ? at.get(r.v) : pluginRelease(r.v) ? after(timeOf(r.v)) : null;
+      const vi = at.has(r.v) ? at.get(r.v) : (pluginRelease(r.v) || SKILL.test(r.v)) ? after(timeOf(r.v)) : null;
       if (vi == null || mine.has(vi)) continue;
       mine.add(vi);
       if (!by.has(vi)) by.set(vi, []);
