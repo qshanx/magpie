@@ -413,6 +413,7 @@ var codexApp struct {
 	// naming the app-servers in stale are to be ended for
 	deskEnded          time.Time
 	deskRead, deskNext string
+	deskLoaded         map[int]codexLoadedList
 	// ended: the app-servers ended and no new one seen since, and by when
 	// one has to start (codexAppBackWait after the last end)
 	ended  map[int]bool
@@ -860,6 +861,11 @@ func codexAppStep(ctx context.Context, now time.Time, busy func() (int, time.Tim
 	return ended
 }
 
+type codexLoadedList struct {
+	start time.Time
+	list  string
+}
+
 // codexAppDeskStep notes the Codex app's app-servers that started before
 // magpie last named its list for the app (CodexAppDesk) as stale, once for
 // each naming, and says whether a step should go on to end them. Not
@@ -896,10 +902,11 @@ func codexAppDeskStep(ctx context.Context, now time.Time, takeover bool, home st
 			held = now.Sub(at) < codexAppDeskSettle
 		}
 	}
-	ended, read := c.deskEnded, c.deskRead
+	ended, read, loaded := c.deskEnded, c.deskRead, c.deskLoaded
+	wait := held && c.why == codexAppDeskWhy && len(c.stale) > 0 && len(c.ended) == 0
 	c.Unlock()
 	if !fresh || held {
-		return true
+		return !wait
 	}
 	list := ""
 	if CodexAppDeskList != nil {
@@ -913,22 +920,42 @@ func codexAppDeskStep(ctx context.Context, now time.Time, takeover bool, home st
 		log.Printf("codex: listing the Codex app's app-servers: %v", err)
 		return false
 	}
-	var before []int
+	seen := make(map[int]codexLoadedList, len(pids))
+	var before, current []int
 	for _, p := range pids {
 		t, err := codexServerStart(p)
-		if err != nil || t.IsZero() || !t.Before(at) {
+		if err != nil || t.IsZero() {
 			continue
 		}
-		// started after the last end for a naming, on the list named
-		// then, which this naming names again
-		if list != "" && list == read && !t.Before(ended) {
+		// Remember the list across edits while a turn keeps the app busy.
+		// A reused PID must never inherit the previous process's list.
+		switch prior := loaded[p]; {
+		case !t.Before(at):
+			seen[p] = codexLoadedList{t, list}
+		case prior.start.Equal(t):
+			seen[p] = prior
+		case !ended.IsZero() && !t.Before(ended):
+			seen[p] = codexLoadedList{t, read}
+		}
+		if !t.Before(at) || (list != "" && seen[p].list == list) {
+			current = append(current, p)
 			continue
 		}
 		before = append(before, p)
 	}
 	c.Lock()
 	defer c.Unlock()
-	c.desk = at
+	c.desk, c.deskLoaded = at, seen
+	if c.why == codexAppDeskWhy {
+		for _, p := range current {
+			if c.stale[p] == 0 {
+				delete(c.stale, p)
+			}
+		}
+	} else if len(c.stale) > 0 {
+		// An account or route switch still needs its restart.
+		return true
+	}
 	if len(before) == 0 {
 		return true
 	}

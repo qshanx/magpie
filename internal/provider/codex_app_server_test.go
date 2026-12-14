@@ -50,6 +50,7 @@ func stubCodexApp(t *testing.T) *codexAppStub {
 		codexApp.back, codexApp.backAt = nil, time.Time{}
 		codexApp.crashSince, codexApp.crashBy, codexApp.snag, codexApp.snagPids = time.Time{}, time.Time{}, false, nil
 		codexApp.crashSpent, codexApp.desk = false, time.Time{}
+		codexApp.deskLoaded = nil
 		codexApp.deskEnded, codexApp.deskRead, codexApp.deskNext = time.Time{}, "", ""
 		codexApp.Unlock()
 	}
@@ -1486,6 +1487,38 @@ func TestCodexAppRestartedWhenTheTakeoverIsTurnedOff(t *testing.T) {
 // naming, the next waits codexAppDeskGap and the app is ended once for
 // what changed in it; and a naming of the list the app-server started
 // on ends nothing.
+func TestCodexAppRestoredList(t *testing.T) {
+	signIn(t)
+	s := stubCodexApp(t)
+	codexRestartsApp = func() bool { return false }
+	oldDesk, oldList, oldStart := CodexAppDesk, CodexAppDeskList, codexServerStart
+	t.Cleanup(func() { CodexAppDesk, CodexAppDeskList, codexServerStart = oldDesk, oldList, oldStart })
+	desk := time.Now().Add(-time.Hour)
+	list := "a"
+	CodexAppDesk = func() time.Time { return desk }
+	CodexAppDeskList = func() string { return list }
+	starts := map[int]time.Time{}
+	codexServerStart = func(pid int) (time.Time, error) { return starts[pid], nil }
+	now := time.Now()
+	idle := func() (int, time.Time) { return 0, now.Add(-time.Hour) }
+	s.running = []int{60}
+	starts[60] = now.Add(-time.Minute)
+	ctx := context.Background()
+	codexAppStep(ctx, now, idle)
+	desk, list = now, "b"
+	codexAppStep(ctx, now, func() (int, time.Time) { return 1, now })
+	now = now.Add(25 * time.Second)
+	desk, list = now, "a"
+	if got := codexAppStep(ctx, now, idle); len(got) != 0 {
+		t.Fatalf("restored the list before idle: ended %v", got)
+	}
+	now = now.Add(time.Minute)
+	desk, list = now, "c"
+	if got := codexAppStep(ctx, now, idle); !slices.Equal(got, []int{60}) {
+		t.Fatalf("changed the list: ended %v, want [60]", got)
+	}
+}
+
 func TestCodexAppListNamedOftenEndsItOnce(t *testing.T) {
 	signIn(t)
 	s := stubCodexApp(t)
